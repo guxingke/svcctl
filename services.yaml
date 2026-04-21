@@ -1,0 +1,12 @@
+services:
+  tailscale:
+    command: /opt/homebrew/opt/tailscale/bin/tailscaled
+    keep_alive: true
+    run_at_load: true
+    log: /opt/homebrew/var/log/tailscaled.log
+
+  wireguard:
+    up: /opt/homebrew/bin/wg-quick up /opt/homebrew/etc/wg0.conf
+    down: /opt/homebrew/bin/wg-quick down /opt/homebrew/etc/wg0.conf
+    run_at_load: true
+    log: /var/log/svcctl-wireguard.log
