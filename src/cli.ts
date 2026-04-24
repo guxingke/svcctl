@@ -156,8 +156,16 @@ async function cmdLogs(name: string) {
     process.exit(1);
   }
 
-  const { $ } = await import("bun");
-  await $`sudo tail -f ${svc.log}`;
+  const proc = Bun.spawn(["sudo", "tail", "-f", svc.log], {
+    stdout: "pipe",
+  });
+  const reader = proc.stdout.getReader();
+  const decoder = new TextDecoder();
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    process.stdout.write(decoder.decode(value).replaceAll("\r", "\n"));
+  }
 }
 
 async function cmdClean() {
@@ -227,6 +235,67 @@ switch (cmd) {
     break;
   case "clean":
     await cmdClean();
+    break;
+  case "_services":
+    loadConfig(CONFIG_PATH).forEach((s) => console.log(s.name));
+    break;
+  case "_running": {
+    const svcs = loadConfig(CONFIG_PATH);
+    for (const svc of svcs) {
+      if (await lctl.isLoaded(label(svc.name))) console.log(svc.name);
+    }
+    break;
+  }
+  case "_stopped": {
+    const svcs = loadConfig(CONFIG_PATH);
+    for (const svc of svcs) {
+      if (!(await lctl.isLoaded(label(svc.name)))) console.log(svc.name);
+    }
+    break;
+  }
+  case "_completion":
+    if (arg === "zsh") {
+      const svcctl = `bun run ${resolve(ROOT, "src/cli.ts")}`;
+      console.log(
+`_svcctl() {
+  local -a commands
+  commands=(
+    'sync:generate plists (stops running services, use start to resume)'
+    'status:show status of all services'
+    'start:bootstrap and start a service'
+    'stop:stop and unload a service'
+    'restart:restart a service'
+    'logs:tail service log'
+    'clean:remove services not in config'
+  )
+
+  if (( CURRENT == 2 )); then
+    _describe -t commands 'svcctl command' commands
+    return
+  fi
+
+  case \${words[2]} in
+    start)
+      local -a stopped
+      stopped=(\${(f)"$(${svcctl} _stopped 2>/dev/null)"})
+      [[ -n "\${stopped[*]}" ]] && _describe -t services 'stopped service' stopped
+      ;;
+    stop|restart)
+      local -a running
+      running=(\${(f)"$(${svcctl} _running 2>/dev/null)"})
+      [[ -n "\${running[*]}" ]] && _describe -t services 'running service' running
+      ;;
+    logs)
+      local -a all
+      all=(\${(f)"$(${svcctl} _services 2>/dev/null)"})
+      [[ -n "\${all[*]}" ]] && _describe -t services 'service' all
+      ;;
+  esac
+}
+compdef _svcctl svcctl`);
+    } else {
+      console.error("supported: zsh");
+    }
     break;
   default:
     console.log(USAGE);
