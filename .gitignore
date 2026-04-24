@@ -35,3 +35,6 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 
 # generated wrapper scripts
 wrappers/
+
+# local service config (user copies services.yaml.example)
+services.yaml

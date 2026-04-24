@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { resolve, dirname } from "path";
+import { homedir } from "os";
 import { writeFileSync, chmodSync, readdirSync, unlinkSync, existsSync } from "fs";
 import {
   loadConfig,
@@ -14,7 +15,14 @@ import { generatePlist } from "./plist.ts";
 import * as lctl from "./launchctl.ts";
 
 const ROOT = dirname(dirname(resolve(import.meta.filename)));
-const CONFIG_PATH = resolve(ROOT, "services.yaml");
+const XDG_CONFIG_HOME = process.env.XDG_CONFIG_HOME || resolve(homedir(), ".config");
+const USER_CONFIG_PATH = resolve(XDG_CONFIG_HOME, "svcctl", "services.yaml");
+const LOCAL_CONFIG_PATH = resolve(ROOT, "services.yaml");
+const CONFIG_PATH = process.env.SVCCTL_CONFIG
+  ? resolve(process.env.SVCCTL_CONFIG)
+  : existsSync(USER_CONFIG_PATH)
+    ? USER_CONFIG_PATH
+    : LOCAL_CONFIG_PATH;
 const WRAPPERS_DIR = resolve(ROOT, "wrappers");
 
 // ── helpers ──
