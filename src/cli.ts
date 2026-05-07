@@ -1,7 +1,14 @@
 #!/usr/bin/env bun
 import { resolve, dirname } from "path";
 import { homedir } from "os";
-import { writeFileSync, chmodSync, readdirSync, unlinkSync, existsSync } from "fs";
+import {
+  writeFileSync,
+  chmodSync,
+  readdirSync,
+  unlinkSync,
+  existsSync,
+  readFileSync,
+} from "fs";
 import {
   loadConfig,
   label,
@@ -52,55 +59,163 @@ function programArgs(svc: Service): string[] {
 
 // ── commands ──
 
-async function cmdSync() {
-  const services = loadConfig(CONFIG_PATH);
+type Action = "install" | "update" | "reload" | "skip";
 
+interface PlanItem {
+  svc: Service;
+  lbl: string;
+  plist: string;
+  desiredXml: string;
+  desiredWrapper: string | null;
+  plistMissing: boolean;
+  plistChanged: boolean;
+  wrapperChanged: boolean;
+  loaded: boolean;
+  action: Action;
+}
+
+async function readPlistMaybe(path: string): Promise<string | null> {
+  try {
+    return readFileSync(path, "utf-8");
+  } catch (e: any) {
+    if (e.code === "ENOENT") return null;
+    if (e.code === "EACCES") {
+      const proc = Bun.spawn(["sudo", "cat", path], { stdout: "pipe" });
+      const text = await new Response(proc.stdout).text();
+      await proc.exited;
+      return text;
+    }
+    throw e;
+  }
+}
+
+function buildDesiredPlist(svc: Service): string {
+  return generatePlist({
+    label: label(svc.name),
+    programArguments: programArgs(svc),
+    keepAlive: svc.type === "daemon" ? svc.keep_alive : true,
+    runAtLoad: svc.run_at_load,
+    log: svc.log,
+    env: {
+      PATH: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+      ...svc.env,
+    },
+  });
+}
+
+async function planSync(): Promise<PlanItem[]> {
+  const services = loadConfig(CONFIG_PATH);
+  const items: PlanItem[] = [];
+
+  for (const svc of services) {
+    const lbl = label(svc.name);
+    const plist = plistPath(svc.name);
+    const desiredXml = buildDesiredPlist(svc);
+    const desiredWrapper = svc.type === "oneshot" ? generateWrapper(svc) : null;
+
+    const currentXml = await readPlistMaybe(plist);
+    const plistMissing = currentXml === null;
+    const plistChanged = !plistMissing && currentXml !== desiredXml;
+
+    let wrapperChanged = false;
+    if (desiredWrapper !== null) {
+      const wpath = wrapperPath(svc.name);
+      const currentWrapper = existsSync(wpath)
+        ? readFileSync(wpath, "utf-8")
+        : null;
+      wrapperChanged =
+        currentWrapper === null || currentWrapper !== desiredWrapper;
+    }
+
+    const loaded = await lctl.isLoaded(lbl);
+
+    let action: Action;
+    if (plistMissing) action = "install";
+    else if (plistChanged || wrapperChanged) action = loaded ? "reload" : "update";
+    else action = "skip";
+
+    items.push({
+      svc, lbl, plist, desiredXml, desiredWrapper,
+      plistMissing, plistChanged, wrapperChanged, loaded, action,
+    });
+  }
+
+  return items;
+}
+
+function describeItem(item: PlanItem): string {
+  const name = item.svc.name.padEnd(16);
+  switch (item.action) {
+    case "install":
+      return `+ ${name} new        ${item.svc.run_at_load ? "bootstrap+start" : "plist only"}`;
+    case "reload":
+      return `↻ ${name} changed    reload (running)`;
+    case "update":
+      return `~ ${name} changed    plist only (stopped)`;
+    case "skip":
+      return `✓ ${name} unchanged`;
+  }
+}
+
+async function applyItem(item: PlanItem) {
+  if (item.desiredWrapper !== null) {
+    const wpath = wrapperPath(item.svc.name);
+    writeFileSync(wpath, item.desiredWrapper);
+    chmodSync(wpath, 0o755);
+  }
+
+  if (item.action === "reload") {
+    await lctl.bootout(item.lbl);
+    while (await lctl.isLoaded(item.lbl)) {
+      await Bun.sleep(200);
+    }
+  }
+
+  const proc = Bun.spawn(["sudo", "tee", item.plist], {
+    stdin: new Blob([item.desiredXml]),
+    stdout: "ignore",
+  });
+  await proc.exited;
+
+  if (item.action === "install" && item.svc.run_at_load) {
+    await lctl.enable(item.lbl);
+    await lctl.bootstrap(item.plist);
+  } else if (item.action === "reload") {
+    await lctl.bootstrap(item.plist);
+  }
+}
+
+async function cmdSync() {
   if (!existsSync(WRAPPERS_DIR)) {
     const { mkdirSync } = await import("fs");
     mkdirSync(WRAPPERS_DIR, { recursive: true });
   }
 
-  for (const svc of services) {
-    const lbl = label(svc.name);
-    const plist = plistPath(svc.name);
+  const plan = await planSync();
+  const counts = { install: 0, update: 0, reload: 0, skip: 0 };
+  for (const i of plan) counts[i.action]++;
 
-    // generate wrapper for oneshot services
-    if (svc.type === "oneshot") {
-      const script = generateWrapper(svc);
-      writeFileSync(wrapperPath(svc.name), script);
-      chmodSync(wrapperPath(svc.name), 0o755);
-    }
+  console.log(
+    `plan: ${counts.install} new, ${counts.update + counts.reload} changed (${counts.reload} running), ${counts.skip} unchanged`,
+  );
+  console.log();
+  for (const item of plan) console.log("  " + describeItem(item));
+  console.log();
 
-    // generate plist
-    const xml = generatePlist({
-      label: lbl,
-      programArguments: programArgs(svc),
-      keepAlive: svc.type === "daemon" ? svc.keep_alive : true,
-      runAtLoad: svc.run_at_load,
-      log: svc.log,
-      env: {
-        PATH: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-        ...svc.env,
-      },
-    });
+  const todo = plan.filter((i) => i.action !== "skip");
+  if (todo.length === 0) {
+    console.log("nothing to do.");
+    return;
+  }
 
-    // if running, stop first
-    if (await lctl.isLoaded(lbl)) {
-      console.log(`  ↻ unloading ${lbl}`);
-      await lctl.bootout(lbl);
-      while (await lctl.isLoaded(lbl)) {
-        await Bun.sleep(200);
-      }
-    }
-
-    // write plist to LaunchDaemons (needs sudo)
-    const proc = Bun.spawn(["sudo", "tee", plist], {
-      stdin: new Blob([xml]),
-      stdout: "ignore",
-    });
-    await proc.exited;
-
-    console.log(`  ✓ ${svc.name} synced`);
+  console.log("applying...");
+  for (const item of todo) {
+    await applyItem(item);
+    const verb =
+      item.action === "install" ? "installed"
+      : item.action === "reload" ? "reloaded"
+      : "updated";
+    console.log(`  ✓ ${item.svc.name} ${verb}`);
   }
 
   console.log("\ndone.");
@@ -210,7 +325,7 @@ const [cmd, arg] = process.argv.slice(2);
 const USAGE = `usage: svcctl <command> [service]
 
 commands:
-  sync              generate plists (stops running services, use start to resume)
+  sync              diff config vs system, install/update/reload as needed
   status            show status of all services
   start <name>      bootstrap and start a service
   stop <name>       stop and unload a service
@@ -268,7 +383,7 @@ switch (cmd) {
 `_svcctl() {
   local -a commands
   commands=(
-    'sync:generate plists (stops running services, use start to resume)'
+    'sync:diff config vs system, install/update/reload as needed'
     'status:show status of all services'
     'start:bootstrap and start a service'
     'stop:stop and unload a service'

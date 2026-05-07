@@ -85,7 +85,7 @@ services:
 ## 命令
 
 ```
-svcctl sync              生成并安装所有 plist（会先 unload 在跑的服务，使用 start 恢复）
+svcctl sync              对比配置与系统状态，按需 install / update / reload；unchanged 服务不受影响
 svcctl status            查看所有服务状态（loaded / running / pid / 上次退出码）
 svcctl start    <name>   bootstrap 并启动服务
 svcctl stop     <name>   停止并 unload 服务
