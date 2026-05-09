@@ -263,8 +263,13 @@ async function cmdStop(name: string) {
 }
 
 async function cmdRestart(name: string) {
-  await cmdStop(name);
-  await cmdStart(name);
+  const lbl = label(name);
+  if (await lctl.isLoaded(lbl)) {
+    await lctl.kickstart(lbl);
+    console.log(`${name}: restarted`);
+  } else {
+    await cmdStart(name);
+  }
 }
 
 async function cmdLogs(name: string) {
