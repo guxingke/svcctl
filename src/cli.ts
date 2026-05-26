@@ -100,6 +100,7 @@ function buildDesiredPlist(svc: Service): string {
       PATH: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
       ...svc.env,
     },
+    userName: svc.user,
   });
 }
 

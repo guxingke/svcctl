@@ -12,6 +12,7 @@ export interface DaemonService {
   run_at_load: boolean;
   log?: string;
   env?: Record<string, string>;
+  user?: string;
 }
 
 export interface OneshotService {
@@ -22,6 +23,7 @@ export interface OneshotService {
   run_at_load: boolean;
   log?: string;
   env?: Record<string, string>;
+  user?: string;
 }
 
 export type Service = DaemonService | OneshotService;
@@ -42,6 +44,7 @@ interface RawService {
   run_at_load?: boolean;
   log?: string;
   env?: Record<string, string>;
+  user?: string;
 }
 
 interface RawConfig {
@@ -66,6 +69,7 @@ export function loadConfig(configPath: string): Service[] {
         run_at_load: cfg.run_at_load ?? true,
         log: cfg.log,
         env: cfg.env,
+        user: cfg.user,
       };
     }
     if (cfg.up && cfg.down) {
@@ -77,6 +81,7 @@ export function loadConfig(configPath: string): Service[] {
         run_at_load: cfg.run_at_load ?? true,
         log: cfg.log,
         env: cfg.env,
+        user: cfg.user,
       };
     }
     throw new Error(`Service "${name}": must have "command" or both "up"+"down"`);

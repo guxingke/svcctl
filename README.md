@@ -67,6 +67,16 @@ services:
     down: /opt/homebrew/bin/wg-quick down /opt/homebrew/etc/wg0.conf
     run_at_load: true
     log: /var/log/svcctl-wireguard.log
+
+  # 以普通用户身份运行（避免 root 写入用户家目录引发 owner 错位）
+  cc-viz:
+    command: /Users/gxk/.bun/bin/bun run /Users/gxk/.local/share/cc-viz/server.ts
+    user: gxk
+    log: /Users/gxk/Library/Logs/cc-viz.log
+    env:
+      HOME: /Users/gxk
+      CC_VIZ_TOKEN: replace-me
+      NO_CSS_WATCH: "1"
 ```
 
 字段说明：
@@ -79,6 +89,7 @@ services:
 | `run_at_load` | 两者              | launchd 的 `RunAtLoad`，默认 `true`               |
 | `log`         | 两者              | 标准输出 / 错误重定向路径                         |
 | `env`         | 两者              | 注入到服务的环境变量（合并默认 `PATH`）           |
+| `user`        | 两者              | 以指定用户身份运行（plist 的 `UserName`），缺省以 root 运行。需要访问该用户 `$HOME` 的服务务必填写。 |
 
 > oneshot 服务通过 `wrappers/<name>.sh` 脚本包装：执行 `up` 后阻塞，收到 `SIGTERM`/`SIGINT` 时执行 `down` 退出。`wrappers/` 目录由 `sync` 自动生成且被 git 忽略。
 

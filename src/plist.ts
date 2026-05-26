@@ -9,6 +9,7 @@ export function generatePlist(opts: {
   runAtLoad: boolean;
   log?: string;
   env?: Record<string, string>;
+  userName?: string;
 }): string {
   const lines: string[] = [
     '<?xml version="1.0" encoding="UTF-8"?>',
@@ -26,6 +27,13 @@ export function generatePlist(opts: {
     "  <key>KeepAlive</key>",
     `  <${opts.keepAlive}/>`,
   ];
+
+  if (opts.userName) {
+    lines.push(
+      "  <key>UserName</key>",
+      `  <string>${esc(opts.userName)}</string>`,
+    );
+  }
 
   if (opts.log) {
     lines.push(
