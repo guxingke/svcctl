@@ -12,9 +12,10 @@ import {
 import {
   loadConfig,
   label,
+  plistDir,
   plistPath,
   LABEL_PREFIX,
-  PLIST_DIR,
+  type Scope,
   type Service,
   type OneshotService,
 } from "./config.ts";
@@ -110,7 +111,7 @@ async function planSync(): Promise<PlanItem[]> {
 
   for (const svc of services) {
     const lbl = label(svc.name);
-    const plist = plistPath(svc.name);
+    const plist = plistPath(svc.name, svc.scope);
     const desiredXml = buildDesiredPlist(svc);
     const desiredWrapper = svc.type === "oneshot" ? generateWrapper(svc) : null;
 
@@ -128,7 +129,7 @@ async function planSync(): Promise<PlanItem[]> {
         currentWrapper === null || currentWrapper !== desiredWrapper;
     }
 
-    const loaded = await lctl.isLoaded(lbl);
+    const loaded = await lctl.isLoaded(lbl, svc.scope);
 
     let action: Action;
     if (plistMissing) action = "install";
@@ -165,24 +166,30 @@ async function applyItem(item: PlanItem) {
     chmodSync(wpath, 0o755);
   }
 
+  const scope = item.svc.scope;
+
   if (item.action === "reload") {
-    await lctl.bootout(item.lbl);
-    while (await lctl.isLoaded(item.lbl)) {
+    await lctl.bootout(item.lbl, scope);
+    while (await lctl.isLoaded(item.lbl, scope)) {
       await Bun.sleep(200);
     }
   }
 
-  const proc = Bun.spawn(["sudo", "tee", item.plist], {
-    stdin: new Blob([item.desiredXml]),
-    stdout: "ignore",
-  });
-  await proc.exited;
+  if (scope === "agent") {
+    writeFileSync(item.plist, item.desiredXml);
+  } else {
+    const proc = Bun.spawn(["sudo", "tee", item.plist], {
+      stdin: new Blob([item.desiredXml]),
+      stdout: "ignore",
+    });
+    await proc.exited;
+  }
 
   if (item.action === "install" && item.svc.run_at_load) {
-    await lctl.enable(item.lbl);
-    await lctl.bootstrap(item.plist);
+    await lctl.enable(item.lbl, scope);
+    await lctl.bootstrap(item.plist, scope);
   } else if (item.action === "reload") {
-    await lctl.bootstrap(item.plist);
+    await lctl.bootstrap(item.plist, scope);
   }
 }
 
@@ -230,43 +237,51 @@ async function cmdStatus() {
 
   for (const svc of services) {
     const lbl = label(svc.name);
-    const st = await lctl.getStatus(lbl);
+    const st = await lctl.getStatus(lbl, svc.scope);
     const status = !st.loaded ? "unloaded" : st.pid ? "running" : "stopped";
     const pid = st.pid?.toString() ?? "-";
     const exit = st.lastExitCode?.toString() ?? "-";
-    const plist = plistPath(svc.name);
+    const plist = plistPath(svc.name, svc.scope);
     console.log(
       svc.name.padEnd(16) + status.padEnd(12) + pid.padEnd(10) + exit.padEnd(8) + plist,
     );
   }
 }
 
+// services missing from the config fall back to the system scope
+function scopeOf(name: string): Scope {
+  return loadConfig(CONFIG_PATH).find((s) => s.name === name)?.scope ?? "system";
+}
+
 async function cmdStart(name: string) {
+  const scope = scopeOf(name);
   const lbl = label(name);
-  const plist = plistPath(name);
-  if (await lctl.isLoaded(lbl)) {
+  const plist = plistPath(name, scope);
+  if (await lctl.isLoaded(lbl, scope)) {
     console.log(`${name}: already running`);
     return;
   }
-  await lctl.enable(lbl);
-  await lctl.bootstrap(plist);
+  await lctl.enable(lbl, scope);
+  await lctl.bootstrap(plist, scope);
   console.log(`${name}: started`);
 }
 
 async function cmdStop(name: string) {
+  const scope = scopeOf(name);
   const lbl = label(name);
-  if (!(await lctl.isLoaded(lbl))) {
+  if (!(await lctl.isLoaded(lbl, scope))) {
     console.log(`${name}: not running`);
     return;
   }
-  await lctl.bootout(lbl);
+  await lctl.bootout(lbl, scope);
   console.log(`${name}: stopped`);
 }
 
 async function cmdRestart(name: string) {
+  const scope = scopeOf(name);
   const lbl = label(name);
-  if (await lctl.isLoaded(lbl)) {
-    await lctl.kickstart(lbl);
+  if (await lctl.isLoaded(lbl, scope)) {
+    await lctl.kickstart(lbl, scope);
     console.log(`${name}: restarted`);
   } else {
     await cmdStart(name);
@@ -285,7 +300,8 @@ async function cmdLogs(name: string) {
     process.exit(1);
   }
 
-  const proc = Bun.spawn(["sudo", "tail", "-f", svc.log], {
+  const tail = ["tail", "-f", svc.log];
+  const proc = Bun.spawn(svc.scope === "agent" ? tail : ["sudo", ...tail], {
     stdout: "pipe",
   });
   const reader = proc.stdout.getReader();
@@ -299,24 +315,37 @@ async function cmdLogs(name: string) {
 
 async function cmdClean() {
   const services = loadConfig(CONFIG_PATH);
-  const knownLabels = new Set(services.map((s) => label(s.name)));
-
-  const files = readdirSync(PLIST_DIR).filter(
-    (f) => f.startsWith(`${LABEL_PREFIX}.`) && f.endsWith(".plist"),
-  );
 
   let cleaned = 0;
-  for (const file of files) {
-    const lbl = file.replace(/\.plist$/, "");
-    if (!knownLabels.has(lbl)) {
-      const fullPath = `${PLIST_DIR}/${file}`;
-      if (await lctl.isLoaded(lbl)) {
-        await lctl.bootout(lbl);
+  for (const scope of ["system", "agent"] as const) {
+    // a label is only known in the scope it is configured for,
+    // so moving a service to another scope removes the old plist
+    const knownLabels = new Set(
+      services.filter((s) => s.scope === scope).map((s) => label(s.name)),
+    );
+    const dir = plistDir(scope);
+    if (!existsSync(dir)) continue;
+
+    const files = readdirSync(dir).filter(
+      (f) => f.startsWith(`${LABEL_PREFIX}.`) && f.endsWith(".plist"),
+    );
+
+    for (const file of files) {
+      const lbl = file.replace(/\.plist$/, "");
+      if (!knownLabels.has(lbl)) {
+        const fullPath = `${dir}/${file}`;
+        if (await lctl.isLoaded(lbl, scope)) {
+          await lctl.bootout(lbl, scope);
+        }
+        if (scope === "agent") {
+          unlinkSync(fullPath);
+        } else {
+          const { $ } = await import("bun");
+          await $`sudo rm ${fullPath}`.quiet();
+        }
+        console.log(`  ✗ removed ${lbl} (${scope})`);
+        cleaned++;
       }
-      const { $ } = await import("bun");
-      await $`sudo rm ${fullPath}`.quiet();
-      console.log(`  ✗ removed ${lbl}`);
-      cleaned++;
     }
   }
 
@@ -371,14 +400,14 @@ switch (cmd) {
   case "_running": {
     const svcs = loadConfig(CONFIG_PATH);
     for (const svc of svcs) {
-      if (await lctl.isLoaded(label(svc.name))) console.log(svc.name);
+      if (await lctl.isLoaded(label(svc.name), svc.scope)) console.log(svc.name);
     }
     break;
   }
   case "_stopped": {
     const svcs = loadConfig(CONFIG_PATH);
     for (const svc of svcs) {
-      if (!(await lctl.isLoaded(label(svc.name)))) console.log(svc.name);
+      if (!(await lctl.isLoaded(label(svc.name), svc.scope))) console.log(svc.name);
     }
     break;
   }

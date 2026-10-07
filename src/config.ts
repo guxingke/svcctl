@@ -1,12 +1,20 @@
 import { readFileSync } from "fs";
+import { homedir } from "os";
+import { resolve } from "path";
 import { parse } from "yaml";
 
 export const LABEL_PREFIX = "dev.svcctl";
 export const PLIST_DIR = "/Library/LaunchDaemons";
+export const AGENT_PLIST_DIR = resolve(homedir(), "Library/LaunchAgents");
+
+// system: LaunchDaemon in the system domain (needs sudo)
+// agent: LaunchAgent in the current user's gui domain (runs inside the login session)
+export type Scope = "system" | "agent";
 
 export interface DaemonService {
   type: "daemon";
   name: string;
+  scope: Scope;
   command: string[];
   keep_alive: boolean;
   run_at_load: boolean;
@@ -18,6 +26,7 @@ export interface DaemonService {
 export interface OneshotService {
   type: "oneshot";
   name: string;
+  scope: Scope;
   up: string;
   down: string;
   run_at_load: boolean;
@@ -32,11 +41,16 @@ export function label(name: string): string {
   return `${LABEL_PREFIX}.${name}`;
 }
 
-export function plistPath(name: string): string {
-  return `${PLIST_DIR}/${label(name)}.plist`;
+export function plistDir(scope: Scope): string {
+  return scope === "agent" ? AGENT_PLIST_DIR : PLIST_DIR;
+}
+
+export function plistPath(name: string, scope: Scope): string {
+  return `${plistDir(scope)}/${label(name)}.plist`;
 }
 
 interface RawService {
+  scope?: string;
   command?: string;
   up?: string;
   down?: string;
@@ -51,6 +65,17 @@ interface RawConfig {
   services: Record<string, RawService>;
 }
 
+function parseScope(name: string, cfg: RawService): Scope {
+  const scope = cfg.scope ?? "system";
+  if (scope !== "system" && scope !== "agent") {
+    throw new Error(`Service "${name}": scope must be "system" or "agent"`);
+  }
+  if (scope === "agent" && cfg.user) {
+    throw new Error(`Service "${name}": "user" is not supported with scope "agent" (agents run as the current user)`);
+  }
+  return scope;
+}
+
 export function loadConfig(configPath: string): Service[] {
   const content = readFileSync(configPath, "utf-8");
   const raw = parse(content) as RawConfig;
@@ -60,10 +85,12 @@ export function loadConfig(configPath: string): Service[] {
   }
 
   return Object.entries(raw.services).map(([name, cfg]) => {
+    const scope = parseScope(name, cfg);
     if (cfg.command) {
       return {
         type: "daemon" as const,
         name,
+        scope,
         command: cfg.command.split(/\s+/),
         keep_alive: cfg.keep_alive ?? true,
         run_at_load: cfg.run_at_load ?? true,
@@ -76,6 +103,7 @@ export function loadConfig(configPath: string): Service[] {
       return {
         type: "oneshot" as const,
         name,
+        scope,
         up: cfg.up,
         down: cfg.down,
         run_at_load: cfg.run_at_load ?? true,

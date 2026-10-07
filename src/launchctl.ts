@@ -1,40 +1,48 @@
 import { $ } from "bun";
+import type { Scope } from "./config.ts";
 
-const DOMAIN = "system";
-
-function target(lbl: string): string {
-  return `${DOMAIN}/${lbl}`;
+function domain(scope: Scope): string {
+  return scope === "agent" ? `gui/${process.getuid!()}` : "system";
 }
 
-export async function isLoaded(lbl: string): Promise<boolean> {
-  const r = await $`sudo launchctl print ${target(lbl)}`
+function target(lbl: string, scope: Scope): string {
+  return `${domain(scope)}/${lbl}`;
+}
+
+// the system domain needs root; an agent lives in the current user's own gui domain
+function launchctl(scope: Scope, args: string[]) {
+  return scope === "agent" ? $`launchctl ${args}` : $`sudo launchctl ${args}`;
+}
+
+export async function isLoaded(lbl: string, scope: Scope): Promise<boolean> {
+  const r = await launchctl(scope, ["print", target(lbl, scope)])
     .quiet()
     .nothrow();
   return r.exitCode === 0;
 }
 
-export async function bootstrap(plistFile: string): Promise<void> {
-  await $`sudo launchctl bootstrap ${DOMAIN} ${plistFile}`.quiet();
+export async function bootstrap(plistFile: string, scope: Scope): Promise<void> {
+  await launchctl(scope, ["bootstrap", domain(scope), plistFile]).quiet();
 }
 
-export async function bootout(lbl: string): Promise<void> {
-  await $`sudo launchctl bootout ${target(lbl)}`.quiet().nothrow();
+export async function bootout(lbl: string, scope: Scope): Promise<void> {
+  await launchctl(scope, ["bootout", target(lbl, scope)]).quiet().nothrow();
 }
 
-export async function kickstart(lbl: string): Promise<void> {
-  await $`sudo launchctl kickstart -k ${target(lbl)}`.quiet();
+export async function kickstart(lbl: string, scope: Scope): Promise<void> {
+  await launchctl(scope, ["kickstart", "-k", target(lbl, scope)]).quiet();
 }
 
-export async function kill(lbl: string): Promise<void> {
-  await $`sudo launchctl kill SIGTERM ${target(lbl)}`.quiet().nothrow();
+export async function kill(lbl: string, scope: Scope): Promise<void> {
+  await launchctl(scope, ["kill", "SIGTERM", target(lbl, scope)]).quiet().nothrow();
 }
 
-export async function disable(lbl: string): Promise<void> {
-  await $`sudo launchctl disable ${target(lbl)}`.quiet().nothrow();
+export async function disable(lbl: string, scope: Scope): Promise<void> {
+  await launchctl(scope, ["disable", target(lbl, scope)]).quiet().nothrow();
 }
 
-export async function enable(lbl: string): Promise<void> {
-  await $`sudo launchctl enable ${target(lbl)}`.quiet().nothrow();
+export async function enable(lbl: string, scope: Scope): Promise<void> {
+  await launchctl(scope, ["enable", target(lbl, scope)]).quiet().nothrow();
 }
 
 export interface ServiceStatus {
@@ -43,8 +51,8 @@ export interface ServiceStatus {
   lastExitCode: number | null;
 }
 
-export async function getStatus(lbl: string): Promise<ServiceStatus> {
-  const r = await $`sudo launchctl print ${target(lbl)}`
+export async function getStatus(lbl: string, scope: Scope): Promise<ServiceStatus> {
+  const r = await launchctl(scope, ["print", target(lbl, scope)])
     .quiet()
     .nothrow();
 

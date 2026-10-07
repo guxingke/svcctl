@@ -10,3 +10,8 @@ services:
     down: /opt/homebrew/bin/wg-quick down /opt/homebrew/etc/wg0.conf
     run_at_load: true
     log: /var/log/svcctl-wireguard.log
+
+  my-agent:
+    scope: agent
+    command: /opt/homebrew/bin/my-agent --serve
+    log: /tmp/my-agent.log
